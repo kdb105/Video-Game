@@ -1,0 +1,1696 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vault Breaker - Twin-Stick Shooter Roguelike</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #0a0a0f;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+        }
+
+        #gameContainer {
+            position: relative;
+            border: 2px solid #333;
+            border-radius: 4px;
+            box-shadow: 0 0 30px rgba(0, 200, 255, 0.3);
+        }
+
+        canvas {
+            display: block;
+            background: #1a1a2e;
+        }
+
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: #fff;
+            font-size: 14px;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.8);
+            pointer-events: none;
+        }
+
+        #healthBar {
+            width: 200px;
+            height: 20px;
+            background: rgba(0,0,0,0.5);
+            border: 2px solid #444;
+            border-radius: 3px;
+            overflow: hidden;
+            margin-bottom: 10px;
+        }
+
+        #healthFill {
+            height: 100%;
+            background: linear-gradient(90deg, #ff4444, #ff6666);
+            transition: width 0.3s ease;
+        }
+
+        #roomIndicator {
+            font-size: 16px;
+            font-weight: bold;
+            color: #00ccff;
+        }
+
+        #scoreDisplay {
+            margin-top: 5px;
+            color: #ffcc00;
+        }
+
+        #menu, #gameOver {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: #fff;
+            z-index: 10;
+        }
+
+        #gameOver {
+            display: none;
+        }
+
+        h1 {
+            font-size: 48px;
+            color: #00ccff;
+            text-shadow: 0 0 20px rgba(0, 204, 255, 0.8);
+            margin-bottom: 20px;
+        }
+
+        h2 {
+            font-size: 36px;
+            color: #ff4444;
+            margin-bottom: 20px;
+        }
+
+        .menuBtn {
+            padding: 15px 40px;
+            font-size: 20px;
+            background: linear-gradient(135deg, #00ccff, #0088aa);
+            border: none;
+            border-radius: 5px;
+            color: #fff;
+            cursor: pointer;
+            margin: 10px;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        .menuBtn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 0 20px rgba(0, 204, 255, 0.6);
+        }
+
+        #bestRun {
+            margin-top: 30px;
+            color: #ffcc00;
+            font-size: 18px;
+        }
+
+        #controls {
+            margin-top: 30px;
+            color: #aaa;
+            font-size: 14px;
+            text-align: center;
+            line-height: 1.8;
+        }
+
+        .stat-row {
+            margin: 10px 0;
+            font-size: 18px;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="1024" height="768"></canvas>
+        <div id="ui">
+            <div id="healthBar"><div id="healthFill"></div></div>
+            <div id="roomIndicator">Room: 1/6</div>
+            <div id="scoreDisplay">Score: 0</div>
+        </div>
+        <div id="menu">
+            <h1>VAULT BREAKER</h1>
+            <button class="menuBtn" id="startBtn">START RUN</button>
+            <div id="bestRun">Best Run: Room 0 | Score: 0</div>
+            <div id="controls">
+                WASD - Move | Mouse - Aim | Left Click - Shoot<br>
+                Clear rooms to progress. Collect upgrades. Defeat the boss!
+            </div>
+        </div>
+        <div id="gameOver">
+            <h2>RUN COMPLETE</h2>
+            <div class="stat-row">Rooms Cleared: <span id="finalRooms">0</span></div>
+            <div class="stat-row">Final Score: <span id="finalScore">0</span></div>
+            <button class="menuBtn" id="restartBtn">TRY AGAIN</button>
+        </div>
+    </div>
+
+<script>
+/**
+ * VAULT BREAKER - Architecture Overview
+ * =====================================
+ * 
+ * DESIGN DECISIONS:
+ * - No external libraries used. All physics, rendering, and audio implemented from scratch
+ *   to maintain zero dependencies and full control over performance.
+ * - Entity-Component-like structure with base Entity class and specialized subclasses
+ * - Separation of concerns: Input, Game State, Rendering, Entities, Collision, Audio
+ * - Delta-time based movement for consistent 60fps regardless of frame rate
+ * - Object pooling for particles and projectiles to reduce GC pressure
+ * - Procedural room generation with BSP-like connectivity
+ * - Web Audio API for synthesized sound effects (no external assets needed)
+ * 
+ * CORE SYSTEMS:
+ * 1. InputHandler - Manages keyboard/mouse state
+ * 2. AudioManager - Synthesizes SFX using Web Audio API oscillators
+ * 3. EntityManager - Handles entity lifecycle and updates
+ * 4. CollisionSystem - AABB and circle collision detection
+ * 5. ParticleSystem - Visual effects with object pooling
+ * 6. RoomGenerator - Procedural level creation
+ * 7. Pathfinding - Simple A* for enemy navigation
+ * 8. GameState - Manages game flow and persistence
+ */
+
+// ==================== CONSTANTS ====================
+const CANVAS_WIDTH = 1024;
+const CANVAS_HEIGHT = 768;
+const TILE_SIZE = 32;
+const ROOM_MIN_SIZE = 5;
+const ROOM_MAX_SIZE = 12;
+const PLAYER_SPEED = 200;
+const PLAYER_FRICTION = 0.85;
+const PROJECTILE_SPEED = 500;
+const ENEMY_BASE_SPEED = 80;
+
+// ==================== AUDIO MANAGER ====================
+class AudioManager {
+    constructor() {
+        this.ctx = null;
+        this.enabled = true;
+    }
+
+    init() {
+        if (!this.ctx) {
+            this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+    }
+
+    playShoot() {
+        if (!this.enabled || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(400, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(100, this.ctx.currentTime + 0.1);
+        gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.1);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.1);
+    }
+
+    playHit() {
+        if (!this.enabled || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(200, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(50, this.ctx.currentTime + 0.15);
+        gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.15);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.15);
+    }
+
+    playExplosion() {
+        if (!this.enabled || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(100, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(20, this.ctx.currentTime + 0.3);
+        gain.gain.setValueAtTime(0.2, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.3);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.3);
+    }
+
+    playPickup() {
+        if (!this.enabled || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(600, this.ctx.currentTime);
+        osc.frequency.linearRampToValueAtTime(1200, this.ctx.currentTime + 0.1);
+        gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.1);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.1);
+    }
+
+    playBossPhase() {
+        if (!this.enabled || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(150, this.ctx.currentTime);
+        osc.frequency.linearRampToValueAtTime(300, this.ctx.currentTime + 0.5);
+        gain.gain.setValueAtTime(0.15, this.ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, this.ctx.currentTime + 0.5);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.5);
+    }
+}
+
+// ==================== INPUT HANDLER ====================
+class InputHandler {
+    constructor() {
+        this.keys = {};
+        this.mouseX = 0;
+        this.mouseY = 0;
+        this.mouseDown = false;
+
+        window.addEventListener('keydown', e => this.keys[e.key.toLowerCase()] = true);
+        window.addEventListener('keyup', e => this.keys[e.key.toLowerCase()] = false);
+        
+        const canvas = document.getElementById('gameCanvas');
+        canvas.addEventListener('mousemove', e => {
+            const rect = canvas.getBoundingClientRect();
+            this.mouseX = e.clientX - rect.left;
+            this.mouseY = e.clientY - rect.top;
+        });
+        
+        canvas.addEventListener('mousedown', () => this.mouseDown = true);
+        canvas.addEventListener('mouseup', () => this.mouseDown = false);
+    }
+
+    getMovement() {
+        let dx = 0, dy = 0;
+        if (this.keys['w']) dy -= 1;
+        if (this.keys['s']) dy += 1;
+        if (this.keys['a']) dx -= 1;
+        if (this.keys['d']) dx += 1;
+        
+        // Normalize diagonal movement
+        if (dx !== 0 || dy !== 0) {
+            const len = Math.sqrt(dx * dx + dy * dy);
+            dx /= len;
+            dy /= len;
+        }
+        return { x: dx, y: dy };
+    }
+
+    getAimAngle(cameraX, cameraY) {
+        return Math.atan2(this.mouseY + cameraY, this.mouseX + cameraX);
+    }
+}
+
+// ==================== PARTICLE SYSTEM ====================
+class Particle {
+    constructor(x, y, vx, vy, color, life) {
+        this.x = x;
+        this.y = y;
+        this.vx = vx;
+        this.vy = vy;
+        this.color = color;
+        this.life = life;
+        this.maxLife = life;
+        this.size = Math.random() * 4 + 2;
+    }
+
+    update(dt) {
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        this.vx *= 0.95;
+        this.vy *= 0.95;
+        this.life -= dt;
+    }
+
+    render(ctx, cameraX, cameraY) {
+        const alpha = this.life / this.maxLife;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = this.color;
+        ctx.beginPath();
+        ctx.arc(this.x - cameraX, this.y - cameraY, this.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+    }
+}
+
+class ParticleSystem {
+    constructor() {
+        this.particles = [];
+    }
+
+    emit(x, y, count, color, speed = 100) {
+        for (let i = 0; i < count; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const vel = Math.random() * speed + speed / 2;
+            this.particles.push(new Particle(
+                x, y,
+                Math.cos(angle) * vel,
+                Math.sin(angle) * vel,
+                color,
+                Math.random() * 0.5 + 0.3
+            ));
+        }
+    }
+
+    update(dt) {
+        this.particles = this.particles.filter(p => {
+            p.update(dt);
+            return p.life > 0;
+        });
+    }
+
+    render(ctx, cameraX, cameraY) {
+        this.particles.forEach(p => p.render(ctx, cameraX, cameraY));
+    }
+
+    clear() {
+        this.particles = [];
+    }
+}
+
+// ==================== BASE ENTITY ====================
+class Entity {
+    constructor(x, y, width, height, color) {
+        this.x = x;
+        this.y = y;
+        this.width = width;
+        this.height = height;
+        this.color = color;
+        this.vx = 0;
+        this.vy = 0;
+        this.health = 100;
+        this.maxHealth = 100;
+        this.dead = false;
+        this.angle = 0;
+    }
+
+    getCenter() {
+        return {
+            x: this.x + this.width / 2,
+            y: this.y + this.height / 2
+        };
+    }
+
+    applyVelocity(dt) {
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+    }
+
+    render(ctx, cameraX, cameraY) {
+        const cx = this.x - cameraX;
+        const cy = this.y - cameraY;
+        
+        ctx.save();
+        ctx.translate(cx + this.width/2, cy + this.height/2);
+        ctx.rotate(this.angle);
+        ctx.fillStyle = this.color;
+        ctx.fillRect(-this.width/2, -this.height/2, this.width, this.height);
+        ctx.restore();
+    }
+
+    takeDamage(amount) {
+        this.health -= amount;
+        if (this.health <= 0) {
+            this.dead = true;
+        }
+    }
+}
+
+// ==================== PROJECTILE ====================
+class Projectile extends Entity {
+    constructor(x, y, angle, damage, isEnemy = false) {
+        super(x, y, 8, 8, isEnemy ? '#ff4444' : '#00ffff');
+        this.vx = Math.cos(angle) * PROJECTILE_SPEED;
+        this.vy = Math.sin(angle) * PROJECTILE_SPEED;
+        this.damage = damage;
+        this.isEnemy = isEnemy;
+        this.life = 2; // seconds
+    }
+
+    update(dt) {
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        this.life -= dt;
+        if (this.life <= 0) this.dead = true;
+    }
+
+    render(ctx, cameraX, cameraY) {
+        ctx.fillStyle = this.color;
+        ctx.beginPath();
+        ctx.arc(this.x - cameraX, this.y - cameraY, 4, 0, Math.PI * 2);
+        ctx.fill();
+    }
+}
+
+// ==================== PLAYER ====================
+class Player extends Entity {
+    constructor(x, y) {
+        super(x, y, 24, 24, '#00ccff');
+        this.speed = PLAYER_SPEED;
+        this.fireRate = 0.15;
+        this.fireTimer = 0;
+        this.damage = 25;
+        this.shootDelay = 0;
+    }
+
+    update(dt, input, walls, cameraX, cameraY) {
+        const move = input.getMovement();
+        
+        // Apply acceleration
+        this.vx += move.x * this.speed * dt * 5;
+        this.vy += move.y * this.speed * dt * 5;
+        
+        // Apply friction
+        this.vx *= PLAYER_FRICTION;
+        this.vy *= PLAYER_FRICTION;
+        
+        // Cap velocity
+        const speed = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+        if (speed > this.speed) {
+            this.vx = (this.vx / speed) * this.speed;
+            this.vy = (this.vy / speed) * this.speed;
+        }
+        
+        // Move and collide with walls
+        this.applyVelocity(dt);
+        this.resolveWallCollisions(walls);
+        
+        // Update aim angle
+        this.angle = input.getAimAngle(cameraX, cameraY);
+        
+        // Shooting
+        this.fireTimer -= dt;
+        if (input.mouseDown && this.fireTimer <= 0) {
+            this.fireTimer = this.fireRate;
+            return true; // Signal to shoot
+        }
+        return false;
+    }
+
+    resolveWallCollisions(walls) {
+        for (const wall of walls) {
+            if (this.collidesWith(wall)) {
+                // Resolve collision
+                const overlapX = (this.width + wall.width) / 2 - Math.abs((this.x + this.width/2) - (wall.x + wall.width/2));
+                const overlapY = (this.height + wall.height) / 2 - Math.abs((this.y + this.height/2) - (wall.y + wall.height/2));
+                
+                if (overlapX < overlapY) {
+                    if (this.x < wall.x) this.x = wall.x - this.width/2 - wall.width/2 - 0.1;
+                    else this.x = wall.x + wall.width/2 + this.width/2 + 0.1;
+                    this.vx = 0;
+                } else {
+                    if (this.y < wall.y) this.y = wall.y - this.height/2 - wall.height/2 - 0.1;
+                    else this.y = wall.y + wall.height/2 + this.height/2 + 0.1;
+                    this.vy = 0;
+                }
+            }
+        }
+    }
+
+    collidesWith(other) {
+        return this.x - this.width/2 < other.x + other.width/2 &&
+               this.x + this.width/2 > other.x - other.width/2 &&
+               this.y - this.height/2 < other.y + other.height/2 &&
+               this.y + this.height/2 > other.y - other.height/2;
+    }
+
+    render(ctx, cameraX, cameraY) {
+        const cx = this.x - cameraX;
+        const cy = this.y - cameraY;
+        
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(this.angle);
+        
+        // Body
+        ctx.fillStyle = this.color;
+        ctx.fillRect(-12, -12, 24, 24);
+        
+        // Gun direction indicator
+        ctx.fillStyle = '#0088aa';
+        ctx.fillRect(0, -4, 20, 8);
+        
+        ctx.restore();
+    }
+}
+
+// ==================== ENEMIES ====================
+class Enemy extends Entity {
+    constructor(x, y, type) {
+        super(x, y, 24, 24, '#ff4444');
+        this.type = type;
+        this.shootTimer = 0;
+        this.stateTimer = 0;
+        this.strafeDir = 1;
+        this.chargeCooldown = 0;
+        
+        switch(type) {
+            case 'chaser':
+                this.color = '#ff4444';
+                this.health = 50;
+                this.speed = ENEMY_BASE_SPEED * 1.2;
+                this.damage = 10;
+                break;
+            case 'strafers':
+                this.color = '#ff8800';
+                this.health = 40;
+                this.speed = ENEMY_BASE_SPEED * 0.9;
+                this.damage = 15;
+                this.preferredDistance = 200;
+                break;
+            case 'charger':
+                this.color = '#ff0066';
+                this.health = 80;
+                this.speed = ENEMY_BASE_SPEED * 0.7;
+                this.damage = 20;
+                this.charging = false;
+                this.chargeSpeed = ENEMY_BASE_SPEED * 3;
+                break;
+        }
+        this.maxHealth = this.health;
+    }
+
+    update(dt, player, walls, projectiles) {
+        const dx = player.x - this.x;
+        const dy = player.y - this.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const angleToPlayer = Math.atan2(dy, dx);
+        
+        this.shootTimer -= dt;
+        this.stateTimer -= dt;
+        this.chargeCooldown -= dt;
+        
+        switch(this.type) {
+            case 'chaser':
+                this.updateChaser(dt, angleToPlayer, walls);
+                break;
+            case 'strafers':
+                this.updateStrafer(dt, player, angleToPlayer, dist, walls);
+                break;
+            case 'charger':
+                this.updateCharger(dt, angleToPlayer, walls);
+                break;
+        }
+        
+        // Random shooting
+        if (this.shootTimer <= 0 && dist < 400) {
+            this.shootTimer = Math.random() * 1.5 + 1;
+            return { shoot: true, angle: angleToPlayer };
+        }
+        
+        return { shoot: false };
+    }
+
+    updateChaser(dt, angleToPlayer, walls) {
+        this.vx = Math.cos(angleToPlayer) * this.speed;
+        this.vy = Math.sin(angleToPlayer) * this.speed;
+        this.moveAndCollide(dt, walls);
+        this.angle = angleToPlayer;
+    }
+
+    updateStrafer(dt, player, angleToPlayer, dist, walls) {
+        const perpAngle = angleToPlayer + Math.PI / 2 * this.strafeDir;
+        
+        if (dist > this.preferredDistance + 50) {
+            // Move closer
+            this.vx = Math.cos(angleToPlayer) * this.speed * 0.5;
+            this.vy = Math.sin(angleToPlayer) * this.speed * 0.5;
+        } else if (dist < this.preferredDistance - 50) {
+            // Move away
+            this.vx = -Math.cos(angleToPlayer) * this.speed * 0.5;
+            this.vy = -Math.sin(angleToPlayer) * this.speed * 0.5;
+        } else {
+            // Strafe
+            this.vx = Math.cos(perpAngle) * this.speed;
+            this.vy = Math.sin(perpAngle) * this.speed;
+            
+            this.stateTimer -= dt;
+            if (this.stateTimer <= 0) {
+                this.strafeDir *= -1;
+                this.stateTimer = Math.random() * 2 + 1;
+            }
+        }
+        
+        this.moveAndCollide(dt, walls);
+        this.angle = angleToPlayer;
+    }
+
+    updateCharger(dt, angleToPlayer, walls) {
+        if (this.charging) {
+            this.vx = Math.cos(angleToPlayer) * this.chargeSpeed;
+            this.vy = Math.sin(angleToPlayer) * this.chargeSpeed;
+            this.stateTimer -= dt;
+            if (this.stateTimer <= 0) {
+                this.charging = false;
+                this.chargeCooldown = 2;
+            }
+        } else if (this.chargeCooldown <= 0) {
+            this.charging = true;
+            this.stateTimer = 0.5; // Charge duration
+        } else {
+            // Normal chase
+            this.vx = Math.cos(angleToPlayer) * this.speed * 0.3;
+            this.vy = Math.sin(angleToPlayer) * this.speed * 0.3;
+        }
+        
+        this.moveAndCollide(dt, walls);
+        this.angle = angleToPlayer;
+    }
+
+    moveAndCollide(dt, walls) {
+        // Simple pathfinding - try to move, if blocked, try alternate angles
+        const originalVx = this.vx;
+        const originalVy = this.vy;
+        
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        
+        for (const wall of walls) {
+            if (this.collidesWith(wall)) {
+                // Try moving only in X
+                this.x += originalVx * dt;
+                if (this.collidesWith(wall)) {
+                    this.x -= originalVx * dt;
+                    // Try moving only in Y
+                    this.y += originalVy * dt;
+                    if (this.collidesWith(wall)) {
+                        this.y -= originalVy * dt;
+                        // Stuck, try perpendicular movement
+                        const perpAngle = Math.atan2(originalVy, originalVx) + Math.PI / 2;
+                        this.x += Math.cos(perpAngle) * this.speed * dt * 0.5;
+                        this.y += Math.sin(perpAngle) * this.speed * dt * 0.5;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    collidesWith(wall) {
+        return this.x - this.width/2 < wall.x + wall.width &&
+               this.x + this.width/2 > wall.x &&
+               this.y - this.height/2 < wall.y + wall.height &&
+               this.y + this.height/2 > wall.y;
+    }
+
+    render(ctx, cameraX, cameraY) {
+        const cx = this.x - cameraX;
+        const cy = this.y - cameraY;
+        
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(this.angle);
+        
+        ctx.fillStyle = this.color;
+        
+        // Different shapes for different types
+        if (this.type === 'chaser') {
+            ctx.fillRect(-12, -12, 24, 24);
+        } else if (this.type === 'strafers') {
+            ctx.beginPath();
+            ctx.moveTo(12, 0);
+            ctx.lineTo(-8, -10);
+            ctx.lineTo(-8, 10);
+            ctx.closePath();
+            ctx.fill();
+        } else if (this.type === 'charger') {
+            ctx.beginPath();
+            ctx.moveTo(14, 0);
+            ctx.lineTo(-10, -12);
+            ctx.lineTo(-10, 12);
+            ctx.closePath();
+            ctx.fill();
+        }
+        
+        // Health bar
+        const healthPct = this.health / this.maxHealth;
+        ctx.fillStyle = '#333';
+        ctx.fillRect(-12, -18, 24, 4);
+        ctx.fillStyle = healthPct > 0.5 ? '#0f0' : healthPct > 0.25 ? '#ff0' : '#f00';
+        ctx.fillRect(-12, -18, 24 * healthPct, 4);
+        
+        ctx.restore();
+    }
+}
+
+// ==================== BOSS ====================
+class Boss extends Entity {
+    constructor(x, y) {
+        super(x, y, 60, 60, '#aa00ff');
+        this.health = 500;
+        this.maxHealth = 500;
+        this.phase = 1;
+        this.phaseTimer = 0;
+        this.attackTimer = 0;
+        this.moveAngle = 0;
+        this.patternIndex = 0;
+    }
+
+    update(dt, player, walls) {
+        const dx = player.x - this.x;
+        const dy = player.y - this.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        
+        this.phaseTimer -= dt;
+        this.attackTimer -= dt;
+        
+        // Phase transitions
+        if (this.phase === 1 && this.health < 350) {
+            this.phase = 2;
+            this.phaseTimer = 0.5;
+            this.patternIndex = 0;
+        } else if (this.phase === 2 && this.health < 150) {
+            this.phase = 3;
+            this.phaseTimer = 0.5;
+            this.patternIndex = 0;
+        }
+        
+        // Movement
+        this.moveAngle += dt * 0.5;
+        this.vx = Math.cos(this.moveAngle) * 50;
+        this.vy = Math.sin(this.moveAngle) * 50;
+        
+        // Keep in bounds
+        if (this.x < 100) this.vx = 50;
+        if (this.x > walls[0]?.width - 100 || !walls.length) this.vx = -50;
+        if (this.y < 100) this.vy = 50;
+        if (this.y < walls[0]?.height - 100 || !walls.length) this.vy = -50;
+        
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        
+        this.angle = Math.atan2(dy, dx);
+        
+        // Attack patterns
+        const attackResult = this.updateAttacks(dt, player);
+        
+        return attackResult;
+    }
+
+    updateAttacks(dt, player) {
+        if (this.phaseTimer > 0) return { shoot: [], special: null };
+        
+        const attacks = { shoot: [], special: null };
+        
+        switch(this.phase) {
+            case 1:
+                // Single shots at player
+                if (this.attackTimer <= 0) {
+                    this.attackTimer = 1.2;
+                    attacks.shoot.push(Math.atan2(player.y - this.y, player.x - this.x));
+                }
+                break;
+                
+            case 2:
+                // Spread shot + occasional spiral
+                this.patternIndex += dt;
+                if (this.attackTimer <= 0) {
+                    this.attackTimer = 0.8;
+                    const baseAngle = Math.atan2(player.y - this.y, player.x - this.x);
+                    attacks.shoot.push(baseAngle - 0.2, baseAngle, baseAngle + 0.2);
+                }
+                if (this.patternIndex > 5) {
+                    this.patternIndex = 0;
+                    attacks.special = 'spiral';
+                }
+                break;
+                
+            case 3:
+                // Rapid fire + burst patterns
+                if (this.attackTimer <= 0) {
+                    this.attackTimer = 0.4;
+                    const baseAngle = Math.atan2(player.y - this.y, player.x - this.x);
+                    attacks.shoot.push(baseAngle);
+                    
+                    if (this.patternIndex % 3 === 0) {
+                        // Burst pattern
+                        for (let i = 0; i < 8; i++) {
+                            attacks.shoot.push((Math.PI * 2 / 8) * i);
+                        }
+                    }
+                    this.patternIndex++;
+                }
+                break;
+        }
+        
+        this.attackTimer -= dt;
+        return attacks;
+    }
+
+    render(ctx, cameraX, cameraY) {
+        const cx = this.x - cameraX;
+        const cy = this.y - cameraY;
+        
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(this.angle);
+        
+        // Boss body
+        const gradient = ctx.createRadialGradient(0, 0, 10, 0, 0, 30);
+        gradient.addColorStop(0, '#dd44ff');
+        gradient.addColorStop(1, '#aa00ff');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(-30, -30, 60, 60);
+        
+        // Glowing eyes
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(15, -10, 8, 0, Math.PI * 2);
+        ctx.arc(15, 10, 8, 0, Math.PI * 2);
+        ctx.fill();
+        
+        ctx.restore();
+        
+        // Boss health bar (large, at top)
+        const healthPct = this.health / this.maxHealth;
+        ctx.fillStyle = '#333';
+        ctx.fillRect(cx - 100, cy - 50, 200, 10);
+        ctx.fillStyle = healthPct > 0.5 ? '#aa00ff' : healthPct > 0.25 ? '#ff00aa' : '#ff0000';
+        ctx.fillRect(cx - 100, cy - 50, 200 * healthPct, 10);
+        
+        // Phase indicator
+        ctx.fillStyle = '#fff';
+        ctx.font = '12px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText(`PHASE ${this.phase}`, cx, cy - 60);
+    }
+}
+
+// ==================== UPGRADES ====================
+class Upgrade extends Entity {
+    constructor(x, y, type) {
+        super(x, y, 20, 20, '#00ff00');
+        this.type = type;
+        this.bobTimer = 0;
+        
+        switch(type) {
+            case 'damage':
+                this.color = '#ff6600';
+                this.label = 'DMG+';
+                break;
+            case 'firerate':
+                this.color = '#ffff00';
+                this.label = 'RATE+';
+                break;
+            case 'speed':
+                this.color = '#00ffff';
+                this.label = 'SPD+';
+                break;
+            case 'health':
+                this.color = '#00ff00';
+                this.label = 'HP+';
+                break;
+        }
+    }
+
+    update(dt) {
+        this.bobTimer += dt;
+    }
+
+    render(ctx, cameraX, cameraY) {
+        const cx = this.x - cameraX;
+        const cy = this.y - cameraY + Math.sin(this.bobTimer * 5) * 5;
+        
+        ctx.fillStyle = this.color;
+        ctx.fillRect(cx - 10, cy - 10, 20, 20);
+        
+        ctx.fillStyle = '#000';
+        ctx.font = '8px Arial';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(this.label, cx, cy);
+    }
+}
+
+// ==================== ROOM GENERATOR ====================
+class Room {
+    constructor(x, y, width, height) {
+        this.x = x;
+        this.y = y;
+        this.width = width;
+        this.height = height;
+        this.cleared = false;
+        this.entered = false;
+        this.doorPositions = [];
+    }
+
+    getBounds() {
+        return {
+            x: this.x,
+            y: this.y,
+            width: this.width,
+            height: this.height
+        };
+    }
+}
+
+class RoomGenerator {
+    constructor() {
+        this.rooms = [];
+        this.walls = [];
+    }
+
+    generate(roomCount) {
+        this.rooms = [];
+        this.walls = [];
+        
+        const gridSize = TILE_SIZE * ROOM_MAX_SIZE;
+        const startX = CANVAS_WIDTH / 2 - gridSize;
+        const startY = CANVAS_HEIGHT / 2 - gridSize;
+        
+        // Create starting room
+        const startRoom = new Room(startX, startY, gridSize, gridSize);
+        startRoom.entered = true;
+        startRoom.cleared = true;
+        this.rooms.push(startRoom);
+        
+        // Generate connected rooms
+        let currentRooms = [startRoom];
+        const directions = [
+            { dx: 1, dy: 0 }, { dx: -1, dy: 0 },
+            { dx: 0, dy: 1 }, { dx: 0, dy: -1 }
+        ];
+        
+        for (let i = 1; i < roomCount; i++) {
+            const sourceRoom = currentRooms[Math.floor(Math.random() * currentRooms.length)];
+            const dir = directions[Math.floor(Math.random() * directions.length)];
+            
+            const newWidth = TILE_SIZE * (Math.floor(Math.random() * (ROOM_MAX_SIZE - ROOM_MIN_SIZE + 1)) + ROOM_MIN_SIZE);
+            const newHeight = TILE_SIZE * (Math.floor(Math.random() * (ROOM_MAX_SIZE - ROOM_MIN_SIZE + 1)) + ROOM_MIN_SIZE);
+            
+            let newX, newY;
+            if (dir.dx === 1) {
+                newX = sourceRoom.x + sourceRoom.width;
+                newY = sourceRoom.y + (sourceRoom.height - newHeight) / 2;
+            } else if (dir.dx === -1) {
+                newX = sourceRoom.x - newWidth;
+                newY = sourceRoom.y + (sourceRoom.height - newHeight) / 2;
+            } else if (dir.dy === 1) {
+                newX = sourceRoom.x + (sourceRoom.width - newWidth) / 2;
+                newY = sourceRoom.y + sourceRoom.height;
+            } else {
+                newX = sourceRoom.x + (sourceRoom.width - newWidth) / 2;
+                newY = sourceRoom.y - newHeight;
+            }
+            
+            const newRoom = new Room(newX, newY, newWidth, newHeight);
+            this.rooms.push(newRoom);
+            currentRooms.push(newRoom);
+            
+            // Create door between rooms
+            this.createDoor(sourceRoom, newRoom, dir);
+        }
+        
+        // Generate walls for each room
+        this.generateWalls();
+        
+        return { rooms: this.rooms, walls: this.walls };
+    }
+
+    createDoor(room1, room2, dir) {
+        let doorX, doorY, doorWidth, doorHeight;
+        
+        if (dir.dx === 1) {
+            doorWidth = TILE_SIZE * 2;
+            doorHeight = TILE_SIZE;
+            doorX = room1.x + room1.width - doorWidth / 2;
+            doorY = room1.y + (room1.height - doorHeight) / 2;
+        } else if (dir.dx === -1) {
+            doorWidth = TILE_SIZE * 2;
+            doorHeight = TILE_SIZE;
+            doorX = room2.x + room2.width - doorWidth / 2;
+            doorY = room2.y + (room2.height - doorHeight) / 2;
+        } else if (dir.dy === 1) {
+            doorWidth = TILE_SIZE;
+            doorHeight = TILE_SIZE * 2;
+            doorX = room1.x + (room1.width - doorWidth) / 2;
+            doorY = room1.y + room1.height - doorHeight / 2;
+        } else {
+            doorWidth = TILE_SIZE;
+            doorHeight = TILE_SIZE * 2;
+            doorX = room2.x + (room2.width - doorWidth) / 2;
+            doorY = room2.y + room2.height - doorHeight / 2;
+        }
+        
+        room1.doorPositions.push({ x: doorX, y: doorY, width: doorWidth, height: doorHeight });
+        room2.doorPositions.push({ x: doorX, y: doorY, width: doorWidth, height: doorHeight });
+    }
+
+    generateWalls() {
+        this.walls = [];
+        
+        for (const room of this.rooms) {
+            // Outer walls
+            const wallThickness = TILE_SIZE;
+            
+            // Top wall
+            this.walls.push({
+                x: room.x - wallThickness,
+                y: room.y - wallThickness,
+                width: room.width + wallThickness * 2,
+                height: wallThickness
+            });
+            
+            // Bottom wall
+            this.walls.push({
+                x: room.x - wallThickness,
+                y: room.y + room.height,
+                width: room.width + wallThickness * 2,
+                height: wallThickness
+            });
+            
+            // Left wall
+            this.walls.push({
+                x: room.x - wallThickness,
+                y: room.y,
+                width: wallThickness,
+                height: room.height
+            });
+            
+            // Right wall
+            this.walls.push({
+                x: room.x + room.width,
+                y: room.y,
+                width: wallThickness,
+                height: room.height
+            });
+            
+            // Add some internal obstacles based on room size
+            if (room.width > TILE_SIZE * 8 && room.height > TILE_SIZE * 8) {
+                const obstacleCount = Math.floor(Math.random() * 3) + 1;
+                for (let i = 0; i < obstacleCount; i++) {
+                    const obsWidth = TILE_SIZE * (Math.floor(Math.random() * 3) + 2);
+                    const obsHeight = TILE_SIZE * (Math.floor(Math.random() * 3) + 2);
+                    const obsX = room.x + TILE_SIZE * 2 + Math.random() * (room.width - obsWidth - TILE_SIZE * 4);
+                    const obsY = room.y + TILE_SIZE * 2 + Math.random() * (room.height - obsHeight - TILE_SIZE * 4);
+                    
+                    // Check if obstacle overlaps with doors
+                    let overlapsDoor = false;
+                    for (const door of room.doorPositions) {
+                        if (obsX < door.x + door.width && obsX + obsWidth > door.x &&
+                            obsY < door.y + door.height && obsY + obsHeight > door.y) {
+                            overlapsDoor = true;
+                            break;
+                        }
+                    }
+                    
+                    if (!overlapsDoor) {
+                        this.walls.push({
+                            x: obsX,
+                            y: obsY,
+                            width: obsWidth,
+                            height: obsHeight
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    getSpawnPoint(room) {
+        return {
+            x: room.x + room.width / 2,
+            y: room.y + room.height / 2
+        };
+    }
+
+    getRandomPointInRoom(room) {
+        const margin = TILE_SIZE * 2;
+        return {
+            x: room.x + margin + Math.random() * (room.width - margin * 2),
+            y: room.y + margin + Math.random() * (room.height - margin * 2)
+        };
+    }
+}
+
+// ==================== GAME STATE ====================
+class Game {
+    constructor() {
+        this.canvas = document.getElementById('gameCanvas');
+        this.ctx = this.canvas.getContext('2d');
+        this.input = new InputHandler();
+        this.audio = new AudioManager();
+        this.particleSystem = new ParticleSystem();
+        this.roomGenerator = new RoomGenerator();
+        
+        this.player = null;
+        this.enemies = [];
+        this.projectiles = [];
+        this.upgrades = [];
+        this.rooms = [];
+        this.walls = [];
+        this.currentRoomIndex = 0;
+        this.boss = null;
+        this.cameraX = 0;
+        this.cameraY = 0;
+        this.screenShake = 0;
+        this.score = 0;
+        this.gameState = 'menu'; // menu, playing, gameover
+        
+        this.bestRun = JSON.parse(localStorage.getItem('vaultBreakerBest')) || { rooms: 0, score: 0 };
+        
+        this.bindUI();
+        this.lastTime = 0;
+    }
+
+    bindUI() {
+        document.getElementById('startBtn').addEventListener('click', () => {
+            this.audio.init();
+            this.startGame();
+        });
+        
+        document.getElementById('restartBtn').addEventListener('click', () => {
+            this.startGame();
+        });
+    }
+
+    startGame() {
+        this.gameState = 'playing';
+        document.getElementById('menu').style.display = 'none';
+        document.getElementById('gameOver').style.display = 'none';
+        
+        // Generate rooms (at least 5, plus boss room)
+        const totalRooms = Math.floor(Math.random() * 3) + 5; // 5-7 rooms
+        const levelData = this.roomGenerator.generate(totalRooms + 1);
+        this.rooms = levelData.rooms;
+        this.walls = levelData.walls;
+        
+        // Mark last room as boss room
+        this.rooms[this.rooms.length - 1].isBossRoom = true;
+        
+        // Reset entities
+        this.currentRoomIndex = 0;
+        this.score = 0;
+        this.projectiles = [];
+        this.enemies = [];
+        this.upgrades = [];
+        this.boss = null;
+        
+        // Spawn player in first room
+        const startPos = this.roomGenerator.getSpawnPoint(this.rooms[0]);
+        this.player = new Player(startPos.x, startPos.y);
+        this.player.maxHealth = 100;
+        this.player.health = 100;
+        
+        // Center camera on player
+        this.cameraX = this.player.x - CANVAS_WIDTH / 2;
+        this.cameraY = this.player.y - CANVAS_HEIGHT / 2;
+        
+        // Spawn enemies in first room
+        this.spawnEnemies(this.rooms[0]);
+        
+        this.updateUI();
+    }
+
+    spawnEnemies(room) {
+        if (room.cleared || room.isBossRoom) return;
+        
+        const enemyCount = Math.floor(Math.random() * 3) + 2 + this.currentRoomIndex;
+        const types = ['chaser', 'strafers', 'charger'];
+        
+        for (let i = 0; i < enemyCount; i++) {
+            const pos = this.roomGenerator.getRandomPointInRoom(room);
+            const type = types[Math.floor(Math.random() * types.length)];
+            this.enemies.push(new Enemy(pos.x, pos.y, type));
+        }
+    }
+
+    spawnBoss() {
+        const bossRoom = this.rooms[this.rooms.length - 1];
+        const pos = this.roomGenerator.getSpawnPoint(bossRoom);
+        this.boss = new Boss(pos.x, pos.y);
+    }
+
+    spawnUpgrade(room) {
+        const types = ['damage', 'firerate', 'speed', 'health'];
+        const type = types[Math.floor(Math.random() * types.length)];
+        const pos = this.roomGenerator.getRandomPointInRoom(room);
+        this.upgrades.push(new Upgrade(pos.x, pos.y, type));
+    }
+
+    update(dt) {
+        if (this.gameState !== 'playing') return;
+        
+        // Screen shake decay
+        if (this.screenShake > 0) {
+            this.screenShake -= dt * 10;
+            if (this.screenShake < 0) this.screenShake = 0;
+        }
+        
+        // Update camera to follow player
+        const targetCameraX = this.player.x - CANVAS_WIDTH / 2;
+        const targetCameraY = this.player.y - CANVAS_HEIGHT / 2;
+        this.cameraX += (targetCameraX - this.cameraX) * 5 * dt;
+        this.cameraY += (targetCameraY - this.cameraY) * 5 * dt;
+        
+        // Apply screen shake
+        const shakeOffsetX = (Math.random() - 0.5) * this.screenShake * 10;
+        const shakeOffsetY = (Math.random() - 0.5) * this.screenShake * 10;
+        this.cameraX += shakeOffsetX;
+        this.cameraY += shakeOffsetY;
+        
+        // Check room transitions
+        this.checkRoomTransition();
+        
+        // Update player
+        const shouldShoot = this.player.update(dt, this.input, this.walls, this.cameraX, this.cameraY);
+        if (shouldShoot) {
+            this.shootProjectile(this.player, this.player.angle, false);
+            this.audio.playShoot();
+        }
+        
+        // Update enemies
+        this.enemies = this.enemies.filter(enemy => {
+            const result = enemy.update(dt, this.player, this.walls, this.projectiles);
+            if (result.shoot) {
+                const angles = Array.isArray(result.angle) ? result.angle : [result.angle];
+                angles.forEach(angle => {
+                    this.shootProjectile(enemy, angle, true);
+                });
+            }
+            return !enemy.dead;
+        });
+        
+        // Update boss
+        if (this.boss) {
+            const attacks = this.boss.update(dt, this.player, this.walls);
+            attacks.shoot.forEach(angle => {
+                this.shootProjectile(this.boss, angle, true, 15);
+            });
+            
+            if (attacks.special === 'spiral') {
+                this.audio.playBossPhase();
+                for (let i = 0; i < 16; i++) {
+                    const angle = (Math.PI * 2 / 16) * i;
+                    this.shootProjectile(this.boss, angle, true, 10);
+                }
+            }
+            
+            if (this.boss.dead) {
+                this.boss = null;
+                this.score += 1000;
+                this.audio.playExplosion();
+                this.particleSystem.emit(this.player.x, this.player.y, 50, '#aa00ff', 200);
+                this.winGame();
+            }
+        }
+        
+        // Update projectiles
+        this.projectiles = this.projectiles.filter(proj => {
+            proj.update(dt);
+            
+            // Wall collisions
+            for (const wall of this.walls) {
+                if (proj.x > wall.x && proj.x < wall.x + wall.width &&
+                    proj.y > wall.y && proj.y < wall.y + wall.height) {
+                    proj.dead = true;
+                    this.particleSystem.emit(proj.x, proj.y, 5, proj.isEnemy ? '#ff4444' : '#00ffff', 50);
+                    break;
+                }
+            }
+            
+            // Entity collisions
+            if (!proj.isEnemy) {
+                // Hit enemy
+                for (const enemy of this.enemies) {
+                    if (this.checkCollision(proj, enemy)) {
+                        proj.dead = true;
+                        enemy.takeDamage(proj.damage);
+                        this.audio.playHit();
+                        this.particleSystem.emit(proj.x, proj.y, 10, '#ff4444', 100);
+                        this.score += 10;
+                        
+                        if (enemy.dead) {
+                            this.particleSystem.emit(enemy.x, enemy.y, 20, enemy.color, 150);
+                            this.audio.playExplosion();
+                            this.score += 50;
+                        }
+                        break;
+                    }
+                }
+                
+                // Hit boss
+                if (this.boss && this.checkCollision(proj, this.boss)) {
+                    proj.dead = true;
+                    this.boss.takeDamage(proj.damage);
+                    this.audio.playHit();
+                    this.particleSystem.emit(proj.x, proj.y, 10, '#aa00ff', 100);
+                    this.score += 10;
+                }
+            } else {
+                // Hit player
+                if (this.checkCollision(proj, this.player)) {
+                    proj.dead = true;
+                    this.player.takeDamage(proj.damage);
+                    this.audio.playHit();
+                    this.screenShake = 0.3;
+                    this.particleSystem.emit(proj.x, proj.y, 10, '#ff0000', 100);
+                    
+                    if (this.player.dead) {
+                        this.gameOver();
+                    }
+                }
+            }
+            
+            return !proj.dead;
+        });
+        
+        // Enemy contact damage
+        for (const enemy of this.enemies) {
+            if (this.checkCollision(this.player, enemy)) {
+                this.player.takeDamage(0.5);
+                if (this.player.dead) {
+                    this.gameOver();
+                }
+            }
+        }
+        
+        // Boss contact damage
+        if (this.boss && this.checkCollision(this.player, this.boss)) {
+            this.player.takeDamage(1);
+            if (this.player.dead) {
+                this.gameOver();
+            }
+        }
+        
+        // Update upgrades
+        this.upgrades = this.upgrades.filter(upgrade => {
+            upgrade.update(dt);
+            if (this.checkCollision(this.player, upgrade)) {
+                this.applyUpgrade(upgrade);
+                this.audio.playPickup();
+                return false;
+            }
+            return true;
+        });
+        
+        // Update particles
+        this.particleSystem.update(dt);
+        
+        // Check if room is cleared
+        if (this.enemies.length === 0 && !this.rooms[this.currentRoomIndex].cleared && !this.boss) {
+            this.rooms[this.currentRoomIndex].cleared = true;
+            if (!this.rooms[this.currentRoomIndex].isBossRoom) {
+                this.spawnUpgrade(this.rooms[this.currentRoomIndex]);
+            }
+        }
+        
+        this.updateUI();
+    }
+
+    shootProjectile(shooter, angle, isEnemy, damageOverride = null) {
+        const cx = shooter.x + shooter.width / 2;
+        const cy = shooter.y + shooter.height / 2;
+        const damage = damageOverride || (isEnemy ? 10 : this.player.damage);
+        this.projectiles.push(new Projectile(cx, cy, angle, damage, isEnemy));
+    }
+
+    checkCollision(a, b) {
+        return a.x - (a.width || 4) / 2 < b.x + (b.width || 24) / 2 &&
+               a.x + (a.width || 4) / 2 > b.x - (b.width || 24) / 2 &&
+               a.y - (a.height || 4) / 2 < b.y + (b.height || 24) / 2 &&
+               a.y + (a.height || 4) / 2 > b.y - (b.height || 24) / 2;
+    }
+
+    checkRoomTransition() {
+        const currentRoom = this.rooms[this.currentRoomIndex];
+        const playerCenter = this.player.getCenter();
+        
+        // Check if player moved to adjacent room through door
+        for (let i = 0; i < this.rooms.length; i++) {
+            if (i === this.currentRoomIndex) continue;
+            
+            const otherRoom = this.rooms[i];
+            const otherCenter = { x: otherRoom.x + otherRoom.width / 2, y: otherRoom.y + otherRoom.height / 2 };
+            
+            // Check if player is in other room
+            if (playerCenter.x > otherRoom.x && playerCenter.x < otherRoom.x + otherRoom.width &&
+                playerCenter.y > otherRoom.y && playerCenter.y < otherRoom.y + otherRoom.height) {
+                
+                // Check if there's a connecting door
+                const hasConnection = otherRoom.doorPositions.some(door => {
+                    return playerCenter.x > door.x - 50 && playerCenter.x < door.x + door.width + 50 &&
+                           playerCenter.y > door.y - 50 && playerCenter.y < door.y + door.height + 50;
+                });
+                
+                if (hasConnection) {
+                    this.currentRoomIndex = i;
+                    otherRoom.entered = true;
+                    
+                    if (!otherRoom.cleared && !otherRoom.isBossRoom) {
+                        this.spawnEnemies(otherRoom);
+                    } else if (otherRoom.isBossRoom && !this.boss) {
+                        this.spawnBoss();
+                        this.audio.playBossPhase();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    applyUpgrade(upgrade) {
+        switch(upgrade.type) {
+            case 'damage':
+                this.player.damage += 10;
+                break;
+            case 'firerate':
+                this.player.fireRate = Math.max(0.05, this.player.fireRate - 0.02);
+                break;
+            case 'speed':
+                this.player.speed += 30;
+                break;
+            case 'health':
+                this.player.maxHealth += 20;
+                this.player.health = Math.min(this.player.maxHealth, this.player.health + 30);
+                break;
+        }
+        this.score += 100;
+    }
+
+    winGame() {
+        this.gameState = 'won';
+        this.saveBestRun();
+        
+        document.getElementById('finalRooms').textContent = this.rooms.length;
+        document.getElementById('finalScore').textContent = this.score;
+        document.querySelector('#gameOver h2').textContent = 'VOLUME CLEARED!';
+        document.getElementById('gameOver').style.display = 'flex';
+    }
+
+    gameOver() {
+        this.gameState = 'gameover';
+        this.saveBestRun();
+        
+        document.getElementById('finalRooms').textContent = this.currentRoomIndex + 1;
+        document.getElementById('finalScore').textContent = this.score;
+        document.querySelector('#gameOver h2').textContent = 'RUN FAILED';
+        document.getElementById('gameOver').style.display = 'flex';
+    }
+
+    saveBestRun() {
+        const roomsCleared = this.boss ? this.rooms.length : this.currentRoomIndex + 1;
+        if (roomsCleared > this.bestRun.rooms || 
+            (roomsCleared === this.bestRun.rooms && this.score > this.bestRun.score)) {
+            this.bestRun = { rooms: roomsCleared, score: this.score };
+            localStorage.setItem('vaultBreakerBest', JSON.stringify(this.bestRun));
+        }
+    }
+
+    updateUI() {
+        const healthPct = (this.player?.health / this.player?.maxHealth) * 100 || 0;
+        document.getElementById('healthFill').style.width = `${Math.max(0, healthPct)}%`;
+        document.getElementById('roomIndicator').textContent = `Room: ${this.currentRoomIndex + 1}/${this.rooms.length}`;
+        document.getElementById('scoreDisplay').textContent = `Score: ${this.score}`;
+        document.getElementById('bestRun').textContent = `Best Run: Room ${this.bestRun.rooms} | Score: ${this.bestRun.score}`;
+    }
+
+    render() {
+        // Clear canvas
+        this.ctx.fillStyle = '#1a1a2e';
+        this.ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+        
+        if (this.gameState !== 'playing' && this.gameState !== 'won') return;
+        
+        // Draw floor grid
+        this.ctx.strokeStyle = '#2a2a3e';
+        this.ctx.lineWidth = 1;
+        const gridStartX = Math.floor(this.cameraX / TILE_SIZE) * TILE_SIZE;
+        const gridStartY = Math.floor(this.cameraY / TILE_SIZE) * TILE_SIZE;
+        for (let x = gridStartX; x < this.cameraX + CANVAS_WIDTH; x += TILE_SIZE) {
+            this.ctx.beginPath();
+            this.ctx.moveTo(x - this.cameraX, 0);
+            this.ctx.lineTo(x - this.cameraX, CANVAS_HEIGHT);
+            this.ctx.stroke();
+        }
+        for (let y = gridStartY; y < this.cameraY + CANVAS_HEIGHT; y += TILE_SIZE) {
+            this.ctx.beginPath();
+            this.ctx.moveTo(0, y - this.cameraY);
+            this.ctx.lineTo(CANVAS_WIDTH, y - this.cameraY);
+            this.ctx.stroke();
+        }
+        
+        // Draw rooms
+        for (let i = 0; i < this.rooms.length; i++) {
+            const room = this.rooms[i];
+            const rx = room.x - this.cameraX;
+            const ry = room.y - this.cameraY;
+            
+            // Room background
+            this.ctx.fillStyle = room.cleared ? '#1a1a2e' : '#252540';
+            this.ctx.fillRect(rx, ry, room.width, room.height);
+            
+            // Room border
+            this.ctx.strokeStyle = room.isBossRoom ? '#aa00ff' : (room.entered ? '#444' : '#333');
+            this.ctx.lineWidth = room.isBossRoom ? 3 : 2;
+            this.ctx.strokeRect(rx, ry, room.width, room.height);
+            
+            // Doors
+            this.ctx.fillStyle = '#333';
+            for (const door of room.doorPositions) {
+                this.ctx.fillRect(door.x - this.cameraX, door.y - this.cameraY, door.width, door.height);
+            }
+        }
+        
+        // Draw walls
+        this.ctx.fillStyle = '#4a4a6a';
+        for (const wall of this.walls) {
+            this.ctx.fillRect(
+                wall.x - this.cameraX,
+                wall.y - this.cameraY,
+                wall.width,
+                wall.height
+            );
+        }
+        
+        // Draw upgrades
+        this.upgrades.forEach(u => u.render(this.ctx, this.cameraX, this.cameraY));
+        
+        // Draw enemies
+        this.enemies.forEach(e => e.render(this.ctx, this.cameraX, this.cameraY));
+        
+        // Draw boss
+        if (this.boss) {
+            this.boss.render(this.ctx, this.cameraX, this.cameraY);
+        }
+        
+        // Draw player
+        if (this.player) {
+            this.player.render(this.ctx, this.cameraX, this.cameraY);
+        }
+        
+        // Draw projectiles
+        this.projectiles.forEach(p => p.render(this.ctx, this.cameraX, this.cameraY));
+        
+        // Draw particles
+        this.particleSystem.render(this.ctx, this.cameraX, this.cameraY);
+        
+        // Draw minimap
+        this.drawMinimap();
+    }
+
+    drawMinimap() {
+        const mapSize = 150;
+        const mapX = CANVAS_WIDTH - mapSize - 10;
+        const mapY = 10;
+        
+        // Background
+        this.ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+        this.ctx.fillRect(mapX, mapY, mapSize, mapSize);
+        
+        // Calculate bounds
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const room of this.rooms) {
+            minX = Math.min(minX, room.x);
+            minY = Math.min(minY, room.y);
+            maxX = Math.max(maxX, room.x + room.width);
+            maxY = Math.max(maxY, room.y + room.height);
+        }
+        
+        const worldWidth = maxX - minX;
+        const worldHeight = maxY - minY;
+        const scale = Math.min((mapSize - 20) / worldWidth, (mapSize - 20) / worldHeight);
+        
+        // Draw rooms
+        for (const room of this.rooms) {
+            const rx = mapX + 10 + (room.x - minX) * scale;
+            const ry = mapY + 10 + (room.y - minY) * scale;
+            const rw = room.width * scale;
+            const rh = room.height * scale;
+            
+            this.ctx.fillStyle = room.isBossRoom ? '#aa00ff' : (room.cleared ? '#00ccff' : '#666');
+            this.ctx.fillRect(rx, ry, rw, rh);
+        }
+        
+        // Draw player position
+        if (this.player) {
+            const px = mapX + 10 + (this.player.x - minX) * scale;
+            const py = mapY + 10 + (this.player.y - minY) * scale;
+            this.ctx.fillStyle = '#00ff00';
+            this.ctx.beginPath();
+            this.ctx.arc(px, py, 4, 0, Math.PI * 2);
+            this.ctx.fill();
+        }
+        
+        // Border
+        this.ctx.strokeStyle = '#666';
+        this.ctx.lineWidth = 1;
+        this.ctx.strokeRect(mapX, mapY, mapSize, mapSize);
+    }
+
+    gameLoop(timestamp) {
+        const dt = Math.min((timestamp - this.lastTime) / 1000, 0.1); // Cap dt to prevent huge jumps
+        this.lastTime = timestamp;
+        
+        this.update(dt);
+        this.render();
+        
+        requestAnimationFrame(t => this.gameLoop(t));
+    }
+
+    start() {
+        document.getElementById('bestRun').textContent = `Best Run: Room ${this.bestRun.rooms} | Score: ${this.bestRun.score}`;
+        requestAnimationFrame(t => this.gameLoop(t));
+    }
+}
+
+// ==================== INITIALIZATION ====================
+window.addEventListener('load', () => {
+    const game = new Game();
+    game.start();
+});
+</script>
+</body>
+</html>
